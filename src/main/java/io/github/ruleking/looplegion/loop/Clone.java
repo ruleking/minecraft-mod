@@ -23,6 +23,7 @@ import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.scores.PlayerTeam;
 import net.minecraft.world.scores.Scoreboard;
 import net.minecraft.world.scores.Team;
@@ -107,6 +108,7 @@ public final class Clone {
 				case Recording.Hit hit -> this.hit(level, mannequin, hit);
 				case Recording.Use use -> this.use(level, mannequin, use);
 				case Recording.Drop drop -> mannequin.drop(drop.stack().copy(), true, Prediction.SERVER_ONLY);
+				case Recording.UseItem useItem -> this.useItem(level, useItem);
 			}
 		}
 	}
@@ -217,6 +219,19 @@ public final class Clone {
 		} finally {
 			actor.getInventory().clearContent();
 			actor.setShiftKeyDown(false);
+		}
+	}
+
+	/** Pours out or scoops up a liquid with a copy of the bucket the player held, aimed the way the player looked. */
+	private void useItem(final ServerLevel level, final Recording.UseItem action) {
+		FakePlayer actor = FakePlayer.get(level);
+		Vec3 eye = action.eyePos();
+		actor.snapTo(eye.x, eye.y - actor.getEyeHeight(), eye.z, action.yRot(), action.xRot());
+		actor.setItemInHand(action.hand(), action.stack().copy());
+		try {
+			actor.gameMode.useItem(actor, level, actor.getItemInHand(action.hand()), action.hand());
+		} finally {
+			actor.getInventory().clearContent();
 		}
 	}
 

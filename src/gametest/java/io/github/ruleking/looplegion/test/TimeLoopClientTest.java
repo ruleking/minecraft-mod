@@ -7,7 +7,12 @@ import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+import net.fabricmc.fabric.api.client.gametest.v1.world.TestWorldSave;
 import net.minecraft.client.gui.screens.DeathScreen;
+import net.minecraft.commands.arguments.EntityAnchorArgument;
+import net.minecraft.core.Holder;
+import net.minecraft.world.clock.ClockTimeMarkers;
+import net.minecraft.world.clock.WorldClock;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -27,15 +32,17 @@ import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * Plays three short loops in a real singleplayer world: the player walks to a block and breaks it,
+ * Plays a few short loops in a real singleplayer world: the player walks to a block and breaks it,
  * the stopwatch kills them, and the clones of the next loops must repeat that in a reset world.
  */
 public class TimeLoopClientTest implements FabricClientGameTest {
-	private static final int LOOP_SECONDS = 12;
+	private static final int LOOP_SECONDS = 16;
 
 	@Override
 	public void runTest(final ClientGameTestContext context) {
+		TestWorldSave save;
 		try (TestSingleplayerContext singleplayer = context.worldBuilder().create()) {
+			save = singleplayer.getWorldSave();
 			TestServerContext server = singleplayer.getServer();
 			singleplayer.getConnection().waitForChunksRender();
 			server.runCommand("gamemode survival @a");
@@ -45,8 +52,11 @@ public class TimeLoopClientTest implements FabricClientGameTest {
 			BlockPos start = server.computeOnServer(s -> player(s).blockPosition());
 			BlockPos target = start.offset(0, 1, 4);
 			BlockPos placed = start.offset(2, 0, 3);
+			// A hole of one block, so poured water stays where it is.
+			BlockPos pit = start.offset(-4, -1, 1);
 			server.runOnServer(s -> {
 				ServerLevel level = player(s).level();
+				level.setBlockAndUpdate(pit, Blocks.AIR.defaultBlockState());
 				level.setBlockAndUpdate(target, Blocks.DIRT.defaultBlockState());
 				level.setBlockAndUpdate(target.below(), Blocks.DIRT.defaultBlockState());
 				// The test blocks are part of the world the loop goes back to.
@@ -81,9 +91,25 @@ public class TimeLoopClientTest implements FabricClientGameTest {
 				check(player(s).level().getBlockState(target).isAir(), "player should have broken the block in loop 1");
 			});
 
+			// Late in the loop: step to the edge of the hole and pour a bucket of water into it.
+			context.waitTicks(100);
+			server.runOnServer(s -> {
+				ServerPlayer player = player(s);
+				player.teleportTo(pit.getX() + 0.5, pit.getY() + 1.0, pit.getZ() + 1.2);
+				player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(pit.below()).add(0.0, 0.5, 0.0));
+				ItemStack bucket = new ItemStack(Items.WATER_BUCKET);
+				player.setItemInHand(InteractionHand.MAIN_HAND, bucket);
+				player.gameMode.useItem(player, player.level(), bucket, InteractionHand.MAIN_HAND);
+				player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+				check(player.level().getBlockState(pit).is(Blocks.WATER), "player should have poured water into the hole in loop 1");
+			});
+			context.waitTicks(5);
+			context.takeScreenshot("2b-loop1-water-poured");
+
 			this.dieAndRespawn(context);
 			server.runOnServer(s -> {
 				ServerLevel level = player(s).level();
+				check(level.getBlockState(pit).isAir(), "world reset should remove the water poured in loop 1");
 				check(level.getBlockState(target).is(Blocks.DIRT), "world reset should put the broken block back");
 				check(countClones(level) == 1, "one clone expected in loop 2, found " + countClones(level));
 				check(player(s).getInventory().isEmpty(), "player should start loop 2 with an empty inventory");
@@ -177,6 +203,16 @@ public class TimeLoopClientTest implements FabricClientGameTest {
 			});
 			context.takeScreenshot("5e-loop2-block-placed-in-clone");
 
+			// Later in the loop the clone pours its water, as the player did.
+			boolean poured = false;
+			for (int i = 0; i < 60 && !poured; i++) {
+				context.waitTicks(5);
+				poured = server.computeOnServer(s -> player(s).level().getBlockState(pit).is(Blocks.WATER));
+			}
+
+			check(poured, "clone should have poured water into the hole in loop 2");
+			context.takeScreenshot("5f-loop2-clone-poured-water");
+
 			this.dieAndRespawn(context);
 			server.runOnServer(s -> {
 				ServerLevel level = player(s).level();
@@ -197,8 +233,12 @@ public class TimeLoopClientTest implements FabricClientGameTest {
 				ServerPlayer player = player(s);
 				s.getCommands().performPrefixedCommand(player.createCommandSourceStack(), "timeloop reset");
 				check(countClones(player.level()) == 2, "reset without confirmation must not remove clones");
+				Holder<WorldClock> clock = s.overworld().dimensionTypeRegistration().value().defaultClock().orElseThrow();
+				s.clockManager().moveToTimeMarker(clock, ClockTimeMarkers.NIGHT);
+				check(!s.clockManager().isAtTimeMarker(clock, ClockTimeMarkers.DAY), "it should be night before the reset");
 				s.getCommands().performPrefixedCommand(player.createCommandSourceStack(), "timeloop reset confirm");
 				check(countClones(player.level()) == 0, "confirmed reset should remove all clones, found " + countClones(player.level()));
+				check(s.clockManager().isAtTimeMarker(clock, ClockTimeMarkers.DAY), "confirmed reset should put the clock back to the start of the day");
 			});
 			context.waitTicks(10);
 			context.takeScreenshot("7-after-reset");
@@ -209,6 +249,28 @@ public class TimeLoopClientTest implements FabricClientGameTest {
 			server.runOnServer(s -> {
 				check(countClones(player(s).level()) == 1, "one clone expected after the first loop following a reset, found " + countClones(player(s).level()));
 			});
+		}
+
+		// Save and quit, then open the same world again: the clone must still be there and replay.
+		try (TestSingleplayerContext singleplayer = save.open()) {
+			TestServerContext server = singleplayer.getServer();
+			singleplayer.getConnection().waitForChunksRender();
+			context.waitTicks(20);
+			Vec3 cloneStart = server.computeOnServer(s -> {
+				ServerLevel level = player(s).level();
+				check(countClones(level) == 1, "the clone should be back after leaving and rejoining the world, found " + countClones(level));
+				return clones(level).getFirst().position();
+			});
+			context.takeScreenshot("8-rejoined-clone-waiting");
+			context.getInput().holdKeyFor(options -> options.keyLeft, 6);
+			context.waitTicks(20);
+			server.runOnServer(s -> {
+				ServerLevel level = player(s).level();
+				check(countClones(level) == 1, "the clone should still be there once the loop runs, found " + countClones(level));
+				double moved = clones(level).getFirst().position().distanceTo(cloneStart);
+				check(moved > 0.5, "the clone should replay its saved loop after a rejoin, but it moved only " + moved);
+			});
+			context.takeScreenshot("9-rejoined-clone-replaying");
 		}
 	}
 

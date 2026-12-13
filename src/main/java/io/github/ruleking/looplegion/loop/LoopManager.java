@@ -18,6 +18,7 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
@@ -26,9 +27,11 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.clock.ClockTimeMarkers;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.BucketItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.phys.Vec3;
@@ -98,14 +101,18 @@ public final class LoopManager {
 
 	public void register() {
 		ServerPlayerEvents.JOIN.register(player -> {
+			MinecraftServer server = player.level().getServer();
 			PlayerLoop loop = new PlayerLoop();
 			this.loops.put(player.getUUID(), loop);
+			// The clones of earlier loops were saved with the world.
+			loop.past.addAll(RecordingStore.load(server, player.getUUID()));
+			this.spawnClones(server, player, loop);
 			this.startWaiting(player, loop);
 		});
 		ServerPlayerEvents.LEAVE.register(player -> {
 			PlayerLoop loop = this.loops.remove(player.getUUID());
 			if (loop != null) {
-				loop.clones.forEach(Clone::remove);
+				this.abandonLoop(player, loop);
 				this.tracker.restore(player.level().getServer());
 			}
 		});
@@ -126,6 +133,16 @@ public final class LoopManager {
 			if (loop != null) {
 				loop.pendingActions.add(new Recording.Break(pos.immutable(), state.getBlock()));
 			}
+		});
+		UseItemCallback.EVENT.register((player, level, hand) -> {
+			PlayerLoop loop = this.runningLoop(player);
+			ItemStack stack = player.getItemInHand(hand);
+			// Buckets act on the block the player looks at, not on a clicked block.
+			if (loop != null && !player.isSpectator() && stack.getItem() instanceof BucketItem) {
+				loop.pendingActions.add(new Recording.UseItem(player.getEyePosition(), player.getYRot(), player.getXRot(), hand, stack.copy()));
+			}
+
+			return InteractionResult.PASS;
 		});
 		UseBlockCallback.EVENT.register((player, level, hand, hitResult) -> {
 			PlayerLoop loop = this.runningLoop(player);
@@ -153,7 +170,14 @@ public final class LoopManager {
 		});
 		ServerTickEvents.END_SERVER_TICK.register(this::tick);
 		ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
-			this.loops.values().forEach(loop -> loop.clones.forEach(Clone::remove));
+			this.loops.forEach((id, loop) -> {
+				ServerPlayer player = server.getPlayerList().getPlayer(id);
+				if (player != null) {
+					this.abandonLoop(player, loop);
+				} else {
+					loop.clones.forEach(Clone::remove);
+				}
+			});
 			this.loops.clear();
 			this.tracker.restore(server);
 			this.cloneEntities.clear();
@@ -203,6 +227,13 @@ public final class LoopManager {
 
 		int clones = loop.past.size();
 		loop.past.clear();
+		RecordingStore.clear(server, player.getUUID());
+		// Back to the start of a day, so loop 1 begins in the morning again.
+		server.overworld()
+			.dimensionTypeRegistration()
+			.value()
+			.defaultClock()
+			.ifPresent(clock -> server.clockManager().moveToTimeMarker(clock, ClockTimeMarkers.DAY));
 		// Same as a new loop, but with no recordings left: no clones, world put back, empty inventory.
 		this.startNextLoop(player, loop);
 		player.sendSystemMessage(Component.literal("Time loop reset: " + clones + " clones removed. Move to start loop 1.").withStyle(ChatFormatting.GOLD));
@@ -250,6 +281,7 @@ public final class LoopManager {
 
 		if (loop.state == State.RUNNING) {
 			if (!loop.current.isEmpty()) {
+				RecordingStore.save(player.level().getServer(), player.getUUID(), loop.past.size(), loop.current);
 				loop.past.add(loop.current);
 			}
 
@@ -275,13 +307,28 @@ public final class LoopManager {
 		loop.clones.clear();
 		this.tracker.restore(server);
 		player.getInventory().clearContent();
+		this.spawnClones(server, player, loop);
+		this.startWaiting(player, loop);
+	}
+
+	private void spawnClones(final MinecraftServer server, final ServerPlayer player, final PlayerLoop loop) {
 		for (Recording recording : loop.past) {
 			Clone clone = new Clone(recording, player.getGameProfile());
 			clone.pose(server, 0);
 			loop.clones.add(clone);
 		}
+	}
 
-		this.startWaiting(player, loop);
+	/**
+	 * The player leaves the world. A loop that is under way is dropped and starts again from 00:00
+	 * on the next join: the world goes back, so what was gathered in it goes too.
+	 */
+	private void abandonLoop(final ServerPlayer player, final PlayerLoop loop) {
+		loop.clones.forEach(Clone::remove);
+		loop.clones.clear();
+		if (loop.state != State.WAITING) {
+			player.getInventory().clearContent();
+		}
 	}
 
 	private void startWaiting(final ServerPlayer player, final PlayerLoop loop) {

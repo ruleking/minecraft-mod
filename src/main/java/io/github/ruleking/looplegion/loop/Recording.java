@@ -36,6 +36,13 @@ public final class Recording {
 	public record Drop(ItemStack stack) implements Action {
 	}
 
+	/**
+	 * The player used a bucket: pouring out or scooping up water or lava. The game works out the
+	 * target from where the player looks, so the eye position and view direction are kept.
+	 */
+	public record UseItem(Vec3 eyePos, float yRot, float xRot, InteractionHand hand, ItemStack stack) implements Action {
+	}
+
 	public record Frame(
 		ResourceKey<Level> dimension,
 		double x,

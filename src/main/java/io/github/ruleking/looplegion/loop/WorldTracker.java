@@ -1,4 +1,4 @@
-package io.github.ruleking.hellomod.loop;
+package io.github.ruleking.looplegion.loop;
 
 import java.util.HashMap;
 import java.util.List;

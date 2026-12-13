@@ -1,4 +1,4 @@
-package io.github.ruleking.hellomod.loop;
+package io.github.ruleking.looplegion.loop;
 
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import java.util.ArrayList;

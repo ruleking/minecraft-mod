@@ -4,7 +4,7 @@ plugins {
 
 loom {
 	mods {
-		"hellomod" {
+		"looplegion" {
 			sourceSet sourceSets.main
 		}
 	}
@@ -14,7 +14,7 @@ fabricApi {
 	// Automated in-game test: ./gradlew runClientGameTest
 	configureTests {
 		createSourceSet = true
-		modId = "hellomod-test"
+		modId = "looplegion-test"
 		enableGameTests = false
 		enableClientGameTests = true
 	}

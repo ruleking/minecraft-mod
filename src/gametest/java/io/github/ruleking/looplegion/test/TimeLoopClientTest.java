@@ -1,7 +1,7 @@
-package io.github.ruleking.hellomod.test;
+package io.github.ruleking.looplegion.test;
 
-import io.github.ruleking.hellomod.loop.Clone;
-import io.github.ruleking.hellomod.loop.LoopManager;
+import io.github.ruleking.looplegion.loop.Clone;
+import io.github.ruleking.looplegion.loop.LoopManager;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;

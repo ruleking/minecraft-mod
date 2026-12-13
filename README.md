@@ -1,6 +1,6 @@
-# Hello Mod
+# Loop Legion
 
-Fabric mod for Minecraft Java 26.3.
+Time loop mod for Minecraft Java 26.3 (Fabric). Every 10 minutes you die and the world resets. Each loop leaves a clone that repeats everything you did, so loop after loop you build a legion of yourself.
 
 ## What it does
 
@@ -31,7 +31,7 @@ The development client keeps its worlds, logs and settings in `run/` (not commit
 ## Install into a real Minecraft
 
 1. Install Fabric Loader for 26.3 with the installer from https://fabricmc.net/use/
-2. Put `build/libs/hellomod-<version>.jar` and the Fabric API jar for 26.3 in the game's `mods` folder.
+2. Put `build/libs/looplegion-<version>.jar` and the Fabric API jar for 26.3 in the game's `mods` folder.
 
 ## Versions
 

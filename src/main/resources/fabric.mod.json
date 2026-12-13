@@ -1,8 +1,8 @@
 {
 	"schemaVersion": 1,
-	"id": "hellomod",
+	"id": "looplegion",
 	"version": "${version}",
-	"name": "Hello Mod",
+	"name": "Loop Legion",
 	"description": "Time loop: every 10 minutes you die, and a clone replays what you did in each earlier loop.",
 	"authors": [
 		"ruleking"
@@ -14,11 +14,11 @@
 	"environment": "*",
 	"entrypoints": {
 		"main": [
-			"io.github.ruleking.hellomod.HelloMod"
+			"io.github.ruleking.looplegion.LoopLegion"
 		]
 	},
 	"mixins": [
-		"hellomod.mixins.json"
+		"looplegion.mixins.json"
 	],
 	"depends": {
 		"fabricloader": ">=0.20.1",

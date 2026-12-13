@@ -1,4 +1,4 @@
-package io.github.ruleking.hellomod.mixin;
+package io.github.ruleking.looplegion.mixin;
 
 import net.minecraft.world.entity.decoration.Mannequin;
 import org.spongepowered.asm.mixin.Mixin;
@@ -7,8 +7,8 @@ import org.spongepowered.asm.mixin.gen.Invoker;
 @Mixin(Mannequin.class)
 public interface MannequinAccessor {
 	@Invoker("setImmovable")
-	void hellomod$setImmovable(boolean immovable);
+	void looplegion$setImmovable(boolean immovable);
 
 	@Invoker("setHideDescription")
-	void hellomod$setHideDescription(boolean hideDescription);
+	void looplegion$setHideDescription(boolean hideDescription);
 }

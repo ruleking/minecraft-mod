@@ -1,7 +1,7 @@
-package io.github.ruleking.hellomod.loop;
+package io.github.ruleking.looplegion.loop;
 
 import com.mojang.authlib.GameProfile;
-import io.github.ruleking.hellomod.mixin.MannequinAccessor;
+import io.github.ruleking.looplegion.mixin.MannequinAccessor;
 import java.util.Comparator;
 import java.util.List;
 import net.fabricmc.fabric.api.entity.FakePlayer;
@@ -33,9 +33,9 @@ import org.jspecify.annotations.Nullable;
 /** A copy of the player that replays one recording. Shown as a mannequin with the player's skin. */
 public final class Clone {
 	/** Marks our mannequins, so leftovers can be found and removed. */
-	public static final String TAG = "hellomod_clone";
+	public static final String TAG = "looplegion_clone";
 
-	private static final String TEAM = "hellomod_clones";
+	private static final String TEAM = "looplegion_clones";
 
 	/** How far from the recorded spot a clone still finds the mob it hit before. */
 	private static final double HIT_SEARCH_RADIUS = 3.0;
@@ -125,8 +125,8 @@ public final class Clone {
 		}
 
 		mannequin.setComponent(DataComponents.PROFILE, ResolvableProfile.createResolved(this.profile));
-		((MannequinAccessor)mannequin).hellomod$setImmovable(true);
-		((MannequinAccessor)mannequin).hellomod$setHideDescription(true);
+		((MannequinAccessor)mannequin).looplegion$setImmovable(true);
+		((MannequinAccessor)mannequin).looplegion$setHideDescription(true);
 		mannequin.setNoGravity(true);
 		mannequin.addTag(TAG);
 		mannequin.snapTo(frame.x(), frame.y(), frame.z(), frame.yRot(), frame.xRot());

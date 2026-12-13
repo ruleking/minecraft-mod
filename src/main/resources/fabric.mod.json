@@ -1,0 +1,26 @@
+{
+	"schemaVersion": 1,
+	"id": "hellomod",
+	"version": "${version}",
+	"name": "Hello Mod",
+	"description": "Hello world mod: greets the player on joining a world.",
+	"authors": [
+		"ruleking"
+	],
+	"contact": {
+		"sources": "https://github.com/ruleking/minecraft-mod"
+	},
+	"license": "All-Rights-Reserved",
+	"environment": "*",
+	"entrypoints": {
+		"main": [
+			"io.github.ruleking.hellomod.HelloMod"
+		]
+	},
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.3",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}

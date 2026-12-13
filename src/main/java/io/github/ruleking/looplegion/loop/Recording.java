@@ -21,7 +21,7 @@ public final class Recording {
 	}
 
 	/** The player broke a block. */
-	public record Break(BlockPos pos, Block block, ItemStack tool, boolean dropLoot) implements Action {
+	public record Break(BlockPos pos, Block block) implements Action {
 	}
 
 	/** The player damaged a living entity (melee or projectile). */

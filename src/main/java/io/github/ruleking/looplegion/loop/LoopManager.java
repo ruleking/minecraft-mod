@@ -30,6 +30,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
 
@@ -44,6 +45,8 @@ public final class LoopManager {
 	private static final int DEFAULT_LOOP_SECONDS = 600;
 	/** The world is put back this many ticks after the death, once the dropped inventory is in the world. */
 	private static final int RESET_DELAY_TICKS = 2;
+	/** How long a /timeloop reset waits for its confirmation. */
+	private static final int RESET_CONFIRM_TICKS = 30 * TICKS_PER_SECOND;
 	/** The stopwatch starts once the player is this far (squared, horizontal) from the respawn spot. */
 	private static final double START_MOVE_DISTANCE_SQR = 0.01;
 
@@ -75,6 +78,7 @@ public final class LoopManager {
 	private final WorldTracker tracker = new WorldTracker();
 	private final Set<Entity> cloneEntities = Collections.newSetFromMap(new IdentityHashMap<>());
 	private final List<Entity> strayClones = new ArrayList<>();
+	private final Map<UUID, Integer> resetAskedAt = new HashMap<>();
 	private int loopTicks = DEFAULT_LOOP_SECONDS * TICKS_PER_SECOND;
 
 	private LoopManager() {
@@ -120,7 +124,7 @@ public final class LoopManager {
 		PlayerBlockBreakEvents.AFTER.register((level, player, pos, state, blockEntity) -> {
 			PlayerLoop loop = this.runningLoop(player);
 			if (loop != null) {
-				loop.pendingActions.add(new Recording.Break(pos.immutable(), state.getBlock(), player.getMainHandItem().copy(), !player.isCreative()));
+				loop.pendingActions.add(new Recording.Break(pos.immutable(), state.getBlock()));
 			}
 		});
 		UseBlockCallback.EVENT.register((player, level, hand, hitResult) -> {
@@ -154,14 +158,20 @@ public final class LoopManager {
 			this.tracker.restore(server);
 			this.cloneEntities.clear();
 			this.strayClones.clear();
+			this.resetAskedAt.clear();
 		});
 		CommandRegistrationCallback.EVENT
 			.register(
 				(dispatcher, registryAccess, environment) -> dispatcher.register(
 					Commands.literal("timeloop")
-						.requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+						.then(
+							Commands.literal("reset")
+								.executes(context -> this.askReset(context.getSource().getPlayerOrException()))
+								.then(Commands.literal("confirm").executes(context -> this.confirmReset(context.getSource().getPlayerOrException())))
+						)
 						.then(
 							Commands.literal("length")
+								.requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
 								.then(Commands.argument("seconds", IntegerArgumentType.integer(5, 3600)).executes(context -> {
 									int seconds = IntegerArgumentType.getInteger(context, "seconds");
 									this.loopTicks = seconds * TICKS_PER_SECOND;
@@ -171,6 +181,32 @@ public final class LoopManager {
 						)
 				)
 			);
+	}
+
+	private int askReset(final ServerPlayer player) {
+		this.resetAskedAt.put(player.getUUID(), player.level().getServer().getTickCount());
+		player.sendSystemMessage(
+			Component.literal("This removes all your clones and starts over from loop 1. Type /timeloop reset confirm within 30 seconds.")
+				.withStyle(ChatFormatting.YELLOW)
+		);
+		return 1;
+	}
+
+	private int confirmReset(final ServerPlayer player) {
+		MinecraftServer server = player.level().getServer();
+		Integer askedAt = this.resetAskedAt.remove(player.getUUID());
+		PlayerLoop loop = this.loops.get(player.getUUID());
+		if (loop == null || askedAt == null || server.getTickCount() - askedAt > RESET_CONFIRM_TICKS) {
+			player.sendSystemMessage(Component.literal("Nothing to confirm. Type /timeloop reset first.").withStyle(ChatFormatting.RED));
+			return 0;
+		}
+
+		int clones = loop.past.size();
+		loop.past.clear();
+		// Same as a new loop, but with no recordings left: no clones, world put back, empty inventory.
+		this.startNextLoop(player, loop);
+		player.sendSystemMessage(Component.literal("Time loop reset: " + clones + " clones removed. Move to start loop 1.").withStyle(ChatFormatting.GOLD));
+		return 1;
 	}
 
 	private @Nullable PlayerLoop runningLoop(final Player player) {
@@ -212,8 +248,20 @@ public final class LoopManager {
 			return;
 		}
 
-		if (loop.state == State.RUNNING && !loop.current.isEmpty()) {
-			loop.past.add(loop.current);
+		if (loop.state == State.RUNNING) {
+			if (!loop.current.isEmpty()) {
+				loop.past.add(loop.current);
+			}
+
+			// One line for the whole loop, however many clones there are.
+			int clones = loop.clones.size();
+			String who = switch (clones) {
+				case 0 -> "You died.";
+				case 1 -> "You and your clone died.";
+				default -> "You and all " + clones + " clones died.";
+			};
+			String why = loop.tick >= this.loopTicks ? "Time is up. " : "Loop ended early. ";
+			player.sendSystemMessage(Component.literal(why + who).withStyle(ChatFormatting.GOLD));
 		}
 
 		loop.state = State.DEAD;
@@ -284,7 +332,7 @@ public final class LoopManager {
 				}
 
 				if (loop.tick >= this.loopTicks) {
-					player.kill(player.level());
+					this.killQuietly(player);
 				}
 			}
 			case DEAD -> {
@@ -295,6 +343,18 @@ public final class LoopManager {
 					this.tracker.restore(server);
 				}
 			}
+		}
+	}
+
+	/** Ends the loop without the game's own death line in chat: the loop summary replaces it. */
+	private void killQuietly(final ServerPlayer player) {
+		GameRules rules = player.level().getGameRules();
+		boolean showDeathMessages = rules.get(GameRules.SHOW_DEATH_MESSAGES);
+		rules.set(GameRules.SHOW_DEATH_MESSAGES, false, null);
+		try {
+			player.kill(player.level());
+		} finally {
+			rules.set(GameRules.SHOW_DEATH_MESSAGES, showDeathMessages, null);
 		}
 	}
 

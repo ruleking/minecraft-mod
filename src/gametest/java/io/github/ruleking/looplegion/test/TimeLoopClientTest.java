@@ -2,6 +2,7 @@ package io.github.ruleking.looplegion.test;
 
 import io.github.ruleking.looplegion.loop.Clone;
 import io.github.ruleking.looplegion.loop.LoopManager;
+import java.util.List;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestServerContext;
@@ -20,6 +21,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.phys.Vec3;
@@ -101,12 +103,79 @@ public class TimeLoopClientTest implements FabricClientGameTest {
 			server.runOnServer(s -> {
 				ServerLevel level = player(s).level();
 				check(level.getBlockState(target).isAir(), "clone should have broken the block in loop 2");
-				check(countItems(level, Items.DIRT) == 1, "the block the clone broke should lie on the ground, found " + describeItems(level));
+				check(countItems(level, Items.DIRT) == 0, "a block broken by a clone must not drop an item, found " + describeItems(level));
 				check(level.getBlockState(placed).is(Blocks.COBBLESTONE), "clone should have placed the block in loop 2");
 				check(countItems(level, Items.DIAMOND) == 1, "clone should have thrown the item in loop 2, found " + describeItems(level));
-				check(!player(s).getInventory().contains(Items.DIRT.getDefaultInstance()), "player has not picked up the dirt yet");
 			});
 			context.takeScreenshot("5-loop2-clone-broke-block");
+
+			// A clone must not pick up an item that lies right where it stands.
+			server.runOnServer(s -> {
+				ServerLevel level = player(s).level();
+				Mannequin clone = clones(level).getFirst();
+				ItemEntity emerald = new ItemEntity(level, clone.getX(), clone.getY(), clone.getZ(), new ItemStack(Items.EMERALD));
+				emerald.setNoPickUpDelay();
+				emerald.setDeltaMovement(Vec3.ZERO);
+				level.addFreshEntity(emerald);
+			});
+			context.waitTicks(40);
+			server.runOnServer(s -> {
+				ServerLevel level = player(s).level();
+				Mannequin clone = clones(level).getFirst();
+				ItemEntity emerald = level.getEntities(EntityTypeTest.forClass(ItemEntity.class), entity -> entity.getItem().is(Items.EMERALD)).getFirst();
+				check(emerald.distanceTo(clone) < 1.0, "the item should still lie at the clone's feet, distance " + emerald.distanceTo(clone));
+				check(countItems(level, Items.EMERALD) == 1, "clone must not pick up the item at its feet, found " + describeItems(level));
+				check(countItems(level, Items.DIAMOND) == 1, "clone must not pick up the item it threw, found " + describeItems(level));
+				check(!clone.getMainHandItem().is(Items.EMERALD) && !clone.getOffhandItem().is(Items.EMERALD), "clone must not hold the item");
+			});
+			context.takeScreenshot("5b-loop2-item-at-clone-feet");
+
+			// The live player picks up both: the item the clone threw and the loose item.
+			for (Item item : List.of(Items.DIAMOND, Items.EMERALD)) {
+				server.runOnServer(s -> {
+					ServerPlayer player = player(s);
+					// Items lie close together, so an earlier stop may already have picked this one up.
+					player.level()
+						.getEntities(EntityTypeTest.forClass(ItemEntity.class), e -> e.getItem().is(item))
+						.stream()
+						.findFirst()
+						.ifPresent(entity -> player.teleportTo(entity.getX(), entity.getY(), entity.getZ()));
+				});
+				context.waitTicks(15);
+				server.runOnServer(s -> {
+					ServerPlayer player = player(s);
+					check(player.getInventory().contains(stack -> stack.is(item)), "player should have picked up " + item + ", world has " + describeItems(player.level()));
+					check(countItems(player.level(), item) == 0, item + " should be gone from the ground after the player picked it up");
+				});
+			}
+
+			context.takeScreenshot("5c-loop2-player-picked-up");
+
+			// Standing inside a clone, the crosshair must go through it to the block behind.
+			server.runOnServer(s -> {
+				Mannequin clone = clones(player(s).level()).getFirst();
+				player(s).teleportTo(clone.getX(), clone.getY(), clone.getZ());
+			});
+			context.waitTicks(5);
+			context.getInput().lookAt(0.0F, 50.0F);
+			context.waitTicks(5);
+			context.takeScreenshot("5d-loop2-player-inside-clone");
+			HitResult.Type aimedAt = context.computeOnClient(client -> client.hitResult == null ? HitResult.Type.MISS : client.hitResult.getType());
+			check(aimedAt == HitResult.Type.BLOCK, "inside a clone the crosshair should reach a block, but it hit " + aimedAt);
+
+			// The player can place a block right where a clone stands.
+			server.runOnServer(s -> {
+				ServerPlayer player = player(s);
+				ServerLevel level = player.level();
+				BlockPos inClone = clones(level).getFirst().blockPosition();
+				player.teleportTo(player.getX() + 3.0, player.getY(), player.getZ());
+				ItemStack cobblestone = new ItemStack(Items.COBBLESTONE);
+				player.setItemInHand(InteractionHand.MAIN_HAND, cobblestone);
+				BlockHitResult ground = new BlockHitResult(Vec3.atCenterOf(inClone.below()).add(0.0, 0.5, 0.0), Direction.UP, inClone.below(), false);
+				player.gameMode.useItemOn(player, level, cobblestone, InteractionHand.MAIN_HAND, ground);
+				check(level.getBlockState(inClone).is(Blocks.COBBLESTONE), "player should be able to place a block where a clone stands");
+			});
+			context.takeScreenshot("5e-loop2-block-placed-in-clone");
 
 			this.dieAndRespawn(context);
 			server.runOnServer(s -> {
@@ -122,11 +191,30 @@ public class TimeLoopClientTest implements FabricClientGameTest {
 			});
 			context.getInput().lookAt(target);
 			context.takeScreenshot("6-loop3-two-clones");
+
+			// /timeloop reset asks first, and only the confirmation removes the clones.
+			server.runOnServer(s -> {
+				ServerPlayer player = player(s);
+				s.getCommands().performPrefixedCommand(player.createCommandSourceStack(), "timeloop reset");
+				check(countClones(player.level()) == 2, "reset without confirmation must not remove clones");
+				s.getCommands().performPrefixedCommand(player.createCommandSourceStack(), "timeloop reset confirm");
+				check(countClones(player.level()) == 0, "confirmed reset should remove all clones, found " + countClones(player.level()));
+			});
+			context.waitTicks(10);
+			context.takeScreenshot("7-after-reset");
+
+			// The loop after a reset is loop 1 again: after it, there is exactly one clone.
+			context.getInput().holdKeyFor(options -> options.keyUp, 8);
+			this.dieAndRespawn(context);
+			server.runOnServer(s -> {
+				check(countClones(player(s).level()) == 1, "one clone expected after the first loop following a reset, found " + countClones(player(s).level()));
+			});
 		}
 	}
 
 	private void dieAndRespawn(final ClientGameTestContext context) {
-		context.waitForScreen(DeathScreen.class);
+		// A whole loop may still lie ahead, which is longer than the default wait.
+		context.waitFor(client -> client.gui.screen() instanceof DeathScreen, (LOOP_SECONDS + 10) * 20);
 		context.waitTicks(30);
 		context.clickScreenButton("deathScreen.respawn");
 		context.waitFor(client -> client.gui.screen() == null && client.player != null && client.player.isAlive());
@@ -137,9 +225,12 @@ public class TimeLoopClientTest implements FabricClientGameTest {
 		return server.getPlayerList().getPlayers().getFirst();
 	}
 
+	private static List<? extends Mannequin> clones(final ServerLevel level) {
+		return level.getEntities(EntityTypeTest.forClass(Mannequin.class), entity -> entity.getType() == EntityTypes.MANNEQUIN && entity.entityTags().contains(Clone.TAG));
+	}
+
 	private static int countClones(final ServerLevel level) {
-		return level.getEntities(EntityTypeTest.forClass(Mannequin.class), entity -> entity.getType() == EntityTypes.MANNEQUIN && entity.entityTags().contains(Clone.TAG))
-			.size();
+		return clones(level).size();
 	}
 
 	private static int countItems(final ServerLevel level) {

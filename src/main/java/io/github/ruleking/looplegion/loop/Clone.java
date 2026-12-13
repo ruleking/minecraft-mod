@@ -20,8 +20,6 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.ResolvableProfile;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.block.BedBlock;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
@@ -128,6 +126,8 @@ public final class Clone {
 		((MannequinAccessor)mannequin).looplegion$setImmovable(true);
 		((MannequinAccessor)mannequin).looplegion$setHideDescription(true);
 		mannequin.setNoGravity(true);
+		// The player can place blocks where a clone stands.
+		mannequin.blocksBuilding = false;
 		mannequin.addTag(TAG);
 		mannequin.snapTo(frame.x(), frame.y(), frame.z(), frame.yRot(), frame.xRot());
 		LoopManager.INSTANCE.registerCloneEntity(mannequin);
@@ -151,6 +151,19 @@ public final class Clone {
 		scoreboard.addPlayerToTeam(mannequin.getScoreboardName(), team);
 	}
 
+	/**
+	 * Whether the entity is a clone. Works on the client too: it goes by the clone team, which the
+	 * game syncs to clients, while entity tags stay on the server.
+	 */
+	public static boolean isClone(final Entity entity) {
+		if (!(entity instanceof Mannequin)) {
+			return false;
+		}
+
+		Team team = entity.getTeam();
+		return team != null && TEAM.equals(team.getName());
+	}
+
 	public void remove() {
 		if (this.entity != null) {
 			LoopManager.INSTANCE.unregisterCloneEntity(this.entity);
@@ -165,12 +178,8 @@ public final class Clone {
 			return;
 		}
 
-		BlockEntity blockEntity = level.getBlockEntity(action.pos());
-		boolean rightTool = !state.requiresCorrectToolForDrops() || action.tool().isCorrectToolForDrops(state);
-		if (level.destroyBlock(action.pos(), false, mannequin) && action.dropLoot() && rightTool) {
-			// The loot falls on the ground: a clone never picks anything up.
-			Block.dropResources(state, level, action.pos(), blockEntity, mannequin, action.tool());
-		}
+		// The block just disappears: a clone's work must not litter the ground with items.
+		level.destroyBlock(action.pos(), false, mannequin);
 	}
 
 	private void hit(final ServerLevel level, final Mannequin mannequin, final Recording.Hit action) {

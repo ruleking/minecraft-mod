@@ -1,0 +1,349 @@
+package io.github.ruleking.hellomod.loop;
+
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.entity.FakePlayer;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
+import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+import net.minecraft.ChatFormatting;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.phys.Vec3;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * Runs the time loop: a stopwatch counts up, the player dies when it ends, and after the respawn
+ * a clone replays every earlier loop while the world is put back to how it was.
+ */
+public final class LoopManager {
+	public static final LoopManager INSTANCE = new LoopManager();
+
+	private static final int TICKS_PER_SECOND = 20;
+	private static final int DEFAULT_LOOP_SECONDS = 600;
+	/** The world is put back this many ticks after the death, once the dropped inventory is in the world. */
+	private static final int RESET_DELAY_TICKS = 2;
+	/** The stopwatch starts once the player is this far (squared, horizontal) from the respawn spot. */
+	private static final double START_MOVE_DISTANCE_SQR = 0.01;
+
+	private enum State {
+		/** Respawned, stopwatch at zero, waiting for the player to move. */
+		WAITING,
+		/** Stopwatch running, recording the player, clones replaying. */
+		RUNNING,
+		/** The player died and has not respawned yet. */
+		DEAD
+	}
+
+	/** The loop of one player. */
+	private static final class PlayerLoop {
+		private State state = State.WAITING;
+		private int tick;
+		private int deadTicks;
+		private Vec3 waitPos = Vec3.ZERO;
+		private Recording current = new Recording();
+		private final List<Recording> past = new ArrayList<>();
+		private final List<Clone> clones = new ArrayList<>();
+		private final List<Recording.Action> pendingActions = new ArrayList<>();
+		private ItemStack lastMainHand = ItemStack.EMPTY;
+		private ItemStack lastOffHand = ItemStack.EMPTY;
+		private LivingEntity.@Nullable SwingDescription lastSwing;
+	}
+
+	private final Map<UUID, PlayerLoop> loops = new HashMap<>();
+	private final WorldTracker tracker = new WorldTracker();
+	private final Set<Entity> cloneEntities = Collections.newSetFromMap(new IdentityHashMap<>());
+	private final List<Entity> strayClones = new ArrayList<>();
+	private int loopTicks = DEFAULT_LOOP_SECONDS * TICKS_PER_SECOND;
+
+	private LoopManager() {
+	}
+
+	public WorldTracker tracker() {
+		return this.tracker;
+	}
+
+	public void registerCloneEntity(final Entity entity) {
+		this.cloneEntities.add(entity);
+	}
+
+	public void unregisterCloneEntity(final Entity entity) {
+		this.cloneEntities.remove(entity);
+	}
+
+	public void register() {
+		ServerPlayerEvents.JOIN.register(player -> {
+			PlayerLoop loop = new PlayerLoop();
+			this.loops.put(player.getUUID(), loop);
+			this.startWaiting(player, loop);
+		});
+		ServerPlayerEvents.LEAVE.register(player -> {
+			PlayerLoop loop = this.loops.remove(player.getUUID());
+			if (loop != null) {
+				loop.clones.forEach(Clone::remove);
+				this.tracker.restore(player.level().getServer());
+			}
+		});
+		ServerPlayerEvents.AFTER_RESPAWN.register((oldPlayer, newPlayer, alive) -> {
+			PlayerLoop loop = this.loops.get(newPlayer.getUUID());
+			if (loop != null && !alive) {
+				this.startNextLoop(newPlayer, loop);
+			}
+		});
+		ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
+			if (entity instanceof ServerPlayer player) {
+				this.onPlayerDeath(player);
+			}
+		});
+		ServerLivingEntityEvents.ALLOW_DAMAGE.register(this::onDamage);
+		PlayerBlockBreakEvents.AFTER.register((level, player, pos, state, blockEntity) -> {
+			PlayerLoop loop = this.runningLoop(player);
+			if (loop != null) {
+				loop.pendingActions.add(new Recording.Break(pos.immutable(), state.getBlock(), player.getMainHandItem().copy(), !player.isCreative()));
+			}
+		});
+		UseBlockCallback.EVENT.register((player, level, hand, hitResult) -> {
+			PlayerLoop loop = this.runningLoop(player);
+			if (loop != null && !player.isSpectator()) {
+				loop.pendingActions.add(
+					new Recording.Use(
+						hitResult.getBlockPos().immutable(),
+						level.getBlockState(hitResult.getBlockPos()).getBlock(),
+						hitResult.getDirection(),
+						hitResult.getLocation(),
+						hand,
+						player.getItemInHand(hand).copy(),
+						player.isSecondaryUseActive()
+					)
+				);
+			}
+
+			return InteractionResult.PASS;
+		});
+		ServerEntityEvents.ENTITY_LOAD.register((entity, level) -> {
+			// A clone saved with a chunk earlier (for example after a crash) is no longer ours.
+			if (entity.entityTags().contains(Clone.TAG) && !this.cloneEntities.contains(entity)) {
+				this.strayClones.add(entity);
+			}
+		});
+		ServerTickEvents.END_SERVER_TICK.register(this::tick);
+		ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+			this.loops.values().forEach(loop -> loop.clones.forEach(Clone::remove));
+			this.loops.clear();
+			this.tracker.restore(server);
+			this.cloneEntities.clear();
+			this.strayClones.clear();
+		});
+		CommandRegistrationCallback.EVENT
+			.register(
+				(dispatcher, registryAccess, environment) -> dispatcher.register(
+					Commands.literal("timeloop")
+						.requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+						.then(
+							Commands.literal("length")
+								.then(Commands.argument("seconds", IntegerArgumentType.integer(5, 3600)).executes(context -> {
+									int seconds = IntegerArgumentType.getInteger(context, "seconds");
+									this.loopTicks = seconds * TICKS_PER_SECOND;
+									context.getSource().sendSuccess(() -> Component.literal("Time loop length is now " + formatTime(this.loopTicks)), true);
+									return seconds;
+								}))
+						)
+				)
+			);
+	}
+
+	private @Nullable PlayerLoop runningLoop(final Player player) {
+		if (!(player instanceof ServerPlayer) || player instanceof FakePlayer) {
+			return null;
+		}
+
+		PlayerLoop loop = this.loops.get(player.getUUID());
+		return loop != null && loop.state == State.RUNNING ? loop : null;
+	}
+
+	/** Called by the player mixin when a player throws an item out of the inventory. */
+	public void onItemThrown(final ServerPlayer player, final ItemStack stack) {
+		PlayerLoop loop = this.runningLoop(player);
+		if (loop != null && player.isAlive()) {
+			loop.pendingActions.add(new Recording.Drop(stack.copy()));
+		}
+	}
+
+	/** Records hits by the player, and keeps clones from being hurt. */
+	private boolean onDamage(final LivingEntity target, final net.minecraft.world.damagesource.DamageSource source, final float amount) {
+		if (target.entityTags().contains(Clone.TAG)) {
+			return false;
+		}
+
+		if (source.getEntity() instanceof Player attacker && !(target instanceof Player)) {
+			PlayerLoop loop = this.runningLoop(attacker);
+			if (loop != null) {
+				loop.pendingActions.add(new Recording.Hit(target.getType(), target.position(), amount));
+			}
+		}
+
+		return true;
+	}
+
+	private void onPlayerDeath(final ServerPlayer player) {
+		PlayerLoop loop = this.loops.get(player.getUUID());
+		if (loop == null) {
+			return;
+		}
+
+		if (loop.state == State.RUNNING && !loop.current.isEmpty()) {
+			loop.past.add(loop.current);
+		}
+
+		loop.state = State.DEAD;
+		loop.deadTicks = 0;
+	}
+
+	/** After a respawn: world back to its old state, empty inventory, one clone per earlier loop. */
+	private void startNextLoop(final ServerPlayer player, final PlayerLoop loop) {
+		MinecraftServer server = player.level().getServer();
+		loop.clones.forEach(Clone::remove);
+		loop.clones.clear();
+		this.tracker.restore(server);
+		player.getInventory().clearContent();
+		for (Recording recording : loop.past) {
+			Clone clone = new Clone(recording, player.getGameProfile());
+			clone.pose(server, 0);
+			loop.clones.add(clone);
+		}
+
+		this.startWaiting(player, loop);
+	}
+
+	private void startWaiting(final ServerPlayer player, final PlayerLoop loop) {
+		loop.state = State.WAITING;
+		loop.tick = 0;
+		loop.waitPos = player.position();
+		loop.current = new Recording();
+		loop.pendingActions.clear();
+		loop.lastSwing = player.getCurrentSwing();
+	}
+
+	private void tick(final MinecraftServer server) {
+		if (!this.strayClones.isEmpty()) {
+			this.strayClones.forEach(Entity::discard);
+			this.strayClones.clear();
+		}
+
+		for (Map.Entry<UUID, PlayerLoop> entry : this.loops.entrySet()) {
+			ServerPlayer player = server.getPlayerList().getPlayer(entry.getKey());
+			if (player != null) {
+				this.tick(server, player, entry.getValue());
+			}
+		}
+	}
+
+	private void tick(final MinecraftServer server, final ServerPlayer player, final PlayerLoop loop) {
+		switch (loop.state) {
+			case WAITING -> {
+				loop.clones.forEach(clone -> clone.pose(server, 0));
+				Vec3 pos = player.position();
+				double dx = pos.x - loop.waitPos.x;
+				double dz = pos.z - loop.waitPos.z;
+				if (dx * dx + dz * dz > START_MOVE_DISTANCE_SQR) {
+					loop.state = State.RUNNING;
+				} else if (server.getTickCount() % TICKS_PER_SECOND == 0) {
+					this.showStopwatch(player, 0);
+				}
+			}
+			case RUNNING -> {
+				loop.current.add(this.capture(player, loop));
+				for (Clone clone : loop.clones) {
+					clone.replay(server, loop.tick);
+				}
+
+				loop.tick++;
+				if (loop.tick % (TICKS_PER_SECOND / 2) == 0) {
+					this.showStopwatch(player, loop.tick);
+				}
+
+				if (loop.tick >= this.loopTicks) {
+					player.kill(player.level());
+				}
+			}
+			case DEAD -> {
+				// Reset while the area around the death is still loaded: at the respawn itself the
+				// game briefly hides nearby entities, and dropped items would be missed.
+				if (++loop.deadTicks == RESET_DELAY_TICKS) {
+					loop.clones.forEach(Clone::remove);
+					this.tracker.restore(server);
+				}
+			}
+		}
+	}
+
+	private Recording.Frame capture(final ServerPlayer player, final PlayerLoop loop) {
+		// Keep one copy per held item and reuse it while the hand does not change.
+		if (!ItemStack.matches(loop.lastMainHand, player.getMainHandItem())) {
+			loop.lastMainHand = player.getMainHandItem().copy();
+		}
+
+		if (!ItemStack.matches(loop.lastOffHand, player.getOffhandItem())) {
+			loop.lastOffHand = player.getOffhandItem().copy();
+		}
+
+		InteractionHand swing = null;
+		LivingEntity.SwingDescription currentSwing = player.getCurrentSwing();
+		if (currentSwing != null && currentSwing != loop.lastSwing) {
+			swing = currentSwing.hand();
+		}
+
+		loop.lastSwing = currentSwing;
+
+		List<Recording.Action> actions = loop.pendingActions.isEmpty() ? List.of() : List.copyOf(loop.pendingActions);
+		loop.pendingActions.clear();
+		ServerLevel level = player.level();
+		return new Recording.Frame(
+			level.dimension(),
+			player.getX(),
+			player.getY(),
+			player.getZ(),
+			player.getYRot(),
+			player.getXRot(),
+			player.getYHeadRot(),
+			player.getPose(),
+			loop.lastMainHand,
+			loop.lastOffHand,
+			swing,
+			actions
+		);
+	}
+
+	private void showStopwatch(final ServerPlayer player, final int tick) {
+		boolean almostOver = this.loopTicks - tick <= 10 * TICKS_PER_SECOND;
+		player.sendOverlayMessage(
+			Component.literal(formatTime(tick) + " / " + formatTime(this.loopTicks)).withStyle(almostOver ? ChatFormatting.RED : ChatFormatting.WHITE)
+		);
+	}
+
+	private static String formatTime(final int ticks) {
+		int seconds = ticks / TICKS_PER_SECOND;
+		return String.format("%02d:%02d", seconds / 60, seconds % 60);
+	}
+}

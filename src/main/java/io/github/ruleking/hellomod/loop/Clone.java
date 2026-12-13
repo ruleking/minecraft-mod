@@ -1,0 +1,220 @@
+package io.github.ruleking.hellomod.loop;
+
+import com.mojang.authlib.GameProfile;
+import io.github.ruleking.hellomod.mixin.MannequinAccessor;
+import java.util.Comparator;
+import java.util.List;
+import net.fabricmc.fabric.api.entity.FakePlayer;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.util.Prediction;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.decoration.Mannequin;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.ResolvableProfile;
+import net.minecraft.world.item.component.SwingAnimation;
+import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.scores.PlayerTeam;
+import net.minecraft.world.scores.Scoreboard;
+import net.minecraft.world.scores.Team;
+import org.jspecify.annotations.Nullable;
+
+/** A copy of the player that replays one recording. Shown as a mannequin with the player's skin. */
+public final class Clone {
+	/** Marks our mannequins, so leftovers can be found and removed. */
+	public static final String TAG = "hellomod_clone";
+
+	private static final String TEAM = "hellomod_clones";
+
+	/** How far from the recorded spot a clone still finds the mob it hit before. */
+	private static final double HIT_SEARCH_RADIUS = 3.0;
+
+	private final Recording recording;
+	private final GameProfile profile;
+	private @Nullable Mannequin entity;
+	private @Nullable ItemStack shownMainHand;
+	private @Nullable ItemStack shownOffHand;
+
+	public Clone(final Recording recording, final GameProfile profile) {
+		this.recording = recording;
+		this.profile = profile;
+	}
+
+	/** Moves the clone to the given tick of its recording, without doing that tick's actions. */
+	public void pose(final MinecraftServer server, final int tick) {
+		this.apply(server, tick, false);
+	}
+
+	/** Replays the given tick of the recording: movement and actions. */
+	public void replay(final MinecraftServer server, final int tick) {
+		this.apply(server, tick, true);
+	}
+
+	private void apply(final MinecraftServer server, final int tick, final boolean act) {
+		if (tick >= this.recording.length()) {
+			// The recording ended here (the player died), so the clone is gone too.
+			this.remove();
+			return;
+		}
+
+		Recording.Frame frame = this.recording.frame(tick);
+		ServerLevel level = server.getLevel(frame.dimension());
+		if (level == null) {
+			this.remove();
+			return;
+		}
+
+		Mannequin mannequin = this.ensureEntity(level, frame);
+		if (mannequin == null) {
+			return;
+		}
+
+		mannequin.snapTo(frame.x(), frame.y(), frame.z(), frame.yRot(), frame.xRot());
+		mannequin.setYHeadRot(frame.yHeadRot());
+		mannequin.setYBodyRot(frame.yRot());
+		mannequin.setPose(frame.pose());
+
+		if (frame.mainHand() != this.shownMainHand) {
+			this.shownMainHand = frame.mainHand();
+			mannequin.setItemSlot(EquipmentSlot.MAINHAND, frame.mainHand().copy());
+		}
+
+		if (frame.offHand() != this.shownOffHand) {
+			this.shownOffHand = frame.offHand();
+			mannequin.setItemSlot(EquipmentSlot.OFFHAND, frame.offHand().copy());
+		}
+
+		if (!act) {
+			return;
+		}
+
+		if (frame.swing() != null) {
+			mannequin.swing(frame.swing(), SwingAnimation.DEFAULT, false);
+		}
+
+		for (Recording.Action action : frame.actions()) {
+			switch (action) {
+				case Recording.Break breakBlock -> this.breakBlock(level, mannequin, breakBlock);
+				case Recording.Hit hit -> this.hit(level, mannequin, hit);
+				case Recording.Use use -> this.use(level, mannequin, use);
+				case Recording.Drop drop -> mannequin.drop(drop.stack().copy(), true, Prediction.SERVER_ONLY);
+			}
+		}
+	}
+
+	private @Nullable Mannequin ensureEntity(final ServerLevel level, final Recording.Frame frame) {
+		if (this.entity != null && !this.entity.isRemoved() && this.entity.level() == level) {
+			return this.entity;
+		}
+
+		this.remove();
+		Mannequin mannequin = EntityTypes.MANNEQUIN.create(level, EntitySpawnReason.COMMAND);
+		if (mannequin == null) {
+			return null;
+		}
+
+		mannequin.setComponent(DataComponents.PROFILE, ResolvableProfile.createResolved(this.profile));
+		((MannequinAccessor)mannequin).hellomod$setImmovable(true);
+		((MannequinAccessor)mannequin).hellomod$setHideDescription(true);
+		mannequin.setNoGravity(true);
+		mannequin.addTag(TAG);
+		mannequin.snapTo(frame.x(), frame.y(), frame.z(), frame.yRot(), frame.xRot());
+		LoopManager.INSTANCE.registerCloneEntity(mannequin);
+		level.addFreshEntity(mannequin);
+		joinNoCollisionTeam(level, mannequin);
+		this.entity = mannequin;
+		this.shownMainHand = null;
+		this.shownOffHand = null;
+		return mannequin;
+	}
+
+	/** Keeps clones and players from pushing each other, for example at the shared respawn spot. */
+	private static void joinNoCollisionTeam(final ServerLevel level, final Mannequin mannequin) {
+		Scoreboard scoreboard = level.getServer().getScoreboard();
+		PlayerTeam team = scoreboard.getPlayerTeam(TEAM);
+		if (team == null) {
+			team = scoreboard.addPlayerTeam(TEAM);
+			team.setCollisionRule(Team.CollisionRule.NEVER);
+		}
+
+		scoreboard.addPlayerToTeam(mannequin.getScoreboardName(), team);
+	}
+
+	public void remove() {
+		if (this.entity != null) {
+			LoopManager.INSTANCE.unregisterCloneEntity(this.entity);
+			this.entity.discard();
+			this.entity = null;
+		}
+	}
+
+	private void breakBlock(final ServerLevel level, final Mannequin mannequin, final Recording.Break action) {
+		BlockState state = level.getBlockState(action.pos());
+		if (state.isAir() || !state.is(action.block()) || state.getDestroySpeed(level, action.pos()) < 0.0F) {
+			return;
+		}
+
+		BlockEntity blockEntity = level.getBlockEntity(action.pos());
+		boolean rightTool = !state.requiresCorrectToolForDrops() || action.tool().isCorrectToolForDrops(state);
+		if (level.destroyBlock(action.pos(), false, mannequin) && action.dropLoot() && rightTool) {
+			// The loot falls on the ground: a clone never picks anything up.
+			Block.dropResources(state, level, action.pos(), blockEntity, mannequin, action.tool());
+		}
+	}
+
+	private void hit(final ServerLevel level, final Mannequin mannequin, final Recording.Hit action) {
+		AABB area = AABB.ofSize(action.targetPos(), 0.0, 0.0, 0.0).inflate(HIT_SEARCH_RADIUS);
+		List<Entity> candidates = level.getEntities(
+			mannequin,
+			area,
+			entity -> entity instanceof LivingEntity
+				&& entity.getType() == action.type()
+				&& entity.isAlive()
+				&& !(entity instanceof Player)
+				&& !entity.entityTags().contains(TAG)
+		);
+		candidates.stream()
+			.min(Comparator.comparingDouble(entity -> entity.distanceToSqr(action.targetPos())))
+			.ifPresent(target -> {
+				FakePlayer attacker = this.actor(level, mannequin);
+				((LivingEntity)target).hurtServer(level, level.damageSources().playerAttack(attacker), action.damage());
+			});
+	}
+
+	private void use(final ServerLevel level, final Mannequin mannequin, final Recording.Use action) {
+		BlockState state = level.getBlockState(action.pos());
+		if (!state.is(action.block()) || state.getBlock() instanceof BedBlock) {
+			return;
+		}
+
+		// The clone uses a copy of the item the player held: it places the block, opens the door, tills the soil.
+		FakePlayer actor = this.actor(level, mannequin);
+		actor.setShiftKeyDown(action.sneaking());
+		actor.setItemInHand(action.hand(), action.stack().copy());
+		try {
+			BlockHitResult hitResult = new BlockHitResult(action.location(), action.side(), action.pos(), false);
+			actor.gameMode.useItemOn(actor, level, actor.getItemInHand(action.hand()), action.hand(), hitResult);
+		} finally {
+			actor.getInventory().clearContent();
+			actor.setShiftKeyDown(false);
+		}
+	}
+
+	/** Stand-in player that performs actions the game only accepts from a player. */
+	private FakePlayer actor(final ServerLevel level, final Mannequin mannequin) {
+		FakePlayer actor = FakePlayer.get(level);
+		actor.snapTo(mannequin.getX(), mannequin.getY(), mannequin.getZ(), mannequin.getYRot(), mannequin.getXRot());
+		return actor;
+	}
+}

@@ -10,6 +10,16 @@ loom {
 	}
 }
 
+fabricApi {
+	// Automated in-game test: ./gradlew runClientGameTest
+	configureTests {
+		createSourceSet = true
+		modId = "hellomod-test"
+		enableGameTests = false
+		enableClientGameTests = true
+	}
+}
+
 dependencies {
 	// To change the versions see the gradle.properties file
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"

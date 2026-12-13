@@ -1,0 +1,15 @@
+{
+	"schemaVersion": 1,
+	"id": "hellomod-test",
+	"version": "1.0.0",
+	"name": "Hello Mod Tests",
+	"environment": "*",
+	"entrypoints": {
+		"fabric-client-gametest": [
+			"io.github.ruleking.hellomod.test.TimeLoopClientTest"
+		]
+	},
+	"depends": {
+		"hellomod": "*"
+	}
+}

@@ -3,7 +3,7 @@
 	"id": "hellomod",
 	"version": "${version}",
 	"name": "Hello Mod",
-	"description": "Hello world mod: greets the player on joining a world.",
+	"description": "Time loop: every 10 minutes you die, and a clone replays what you did in each earlier loop.",
 	"authors": [
 		"ruleking"
 	],
@@ -17,6 +17,9 @@
 			"io.github.ruleking.hellomod.HelloMod"
 		]
 	},
+	"mixins": [
+		"hellomod.mixins.json"
+	],
 	"depends": {
 		"fabricloader": ">=0.20.1",
 		"minecraft": "~26.3",

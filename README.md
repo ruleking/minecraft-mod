@@ -2,6 +2,17 @@
 
 Fabric mod for Minecraft Java 26.3.
 
+## What it does
+
+- A stopwatch above the hotbar counts up from 00:00 once you start moving.
+- At 10:00 you die. Dying earlier ends the loop the same way.
+- At the death the world goes back to how it was when the loop started: changed blocks are put back, loose items and experience orbs are removed, and you respawn with an empty inventory.
+- After the respawn one clone per earlier loop stands ready. When you start moving, each clone replays its loop: walking, looking, held item, breaking blocks, hitting mobs, throwing items, and using items on blocks (placing blocks, doors, levers, buttons, tilling soil).
+- Clones never pick anything up. What they break or throw lies on the ground for you. A clone places and throws copies of the items you held at that moment.
+- `/timeloop length <seconds>` changes the loop length (5 to 3600), handy for testing.
+
+Recordings live in memory: leaving the world resets it one last time and forgets the clones.
+
 ## Requirements
 
 - JDK 25 (`brew install openjdk@25`)
@@ -13,6 +24,7 @@ Fabric mod for Minecraft Java 26.3.
 | --- | --- |
 | `./gradlew runClient` | Starts a development Minecraft client with the mod loaded |
 | `./gradlew build` | Builds the mod jar into `build/libs/` |
+| `./gradlew runClientGameTest` | Opens Minecraft and plays three short loops on its own, checking clones and world reset. Screenshots land in `build/run/clientGameTest/screenshots/` |
 
 The development client keeps its worlds, logs and settings in `run/` (not committed).
 

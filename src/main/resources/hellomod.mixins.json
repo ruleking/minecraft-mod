@@ -1,0 +1,13 @@
+{
+	"required": true,
+	"package": "io.github.ruleking.hellomod.mixin",
+	"compatibilityLevel": "JAVA_25",
+	"mixins": [
+		"LevelChunkMixin",
+		"MannequinAccessor",
+		"ServerPlayerMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

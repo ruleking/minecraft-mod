@@ -1,0 +1,72 @@
+package io.github.ruleking.hellomod.loop;
+
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.Pose;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.phys.Vec3;
+import org.jspecify.annotations.Nullable;
+
+/** Everything one player did during one loop, one frame per server tick. */
+public final class Recording {
+	/** Something the player did to the world, replayed by the clone at the same tick. */
+	public sealed interface Action {
+	}
+
+	/** The player broke a block. */
+	public record Break(BlockPos pos, Block block, ItemStack tool, boolean dropLoot) implements Action {
+	}
+
+	/** The player damaged a living entity (melee or projectile). */
+	public record Hit(EntityType<?> type, Vec3 targetPos, float damage) implements Action {
+	}
+
+	/** The player right-clicked a block, with the item in that hand: placing a block, opening a door, tilling soil. */
+	public record Use(BlockPos pos, Block block, Direction side, Vec3 location, InteractionHand hand, ItemStack stack, boolean sneaking) implements Action {
+	}
+
+	/** The player threw an item out of the inventory. */
+	public record Drop(ItemStack stack) implements Action {
+	}
+
+	public record Frame(
+		ResourceKey<Level> dimension,
+		double x,
+		double y,
+		double z,
+		float yRot,
+		float xRot,
+		float yHeadRot,
+		Pose pose,
+		ItemStack mainHand,
+		ItemStack offHand,
+		@Nullable InteractionHand swing,
+		List<Action> actions
+	) {
+	}
+
+	private final List<Frame> frames = new ArrayList<>();
+
+	public void add(final Frame frame) {
+		this.frames.add(frame);
+	}
+
+	public int length() {
+		return this.frames.size();
+	}
+
+	public Frame frame(final int tick) {
+		return this.frames.get(tick);
+	}
+
+	public boolean isEmpty() {
+		return this.frames.isEmpty();
+	}
+}

@@ -102,6 +102,9 @@ public class TimeLoopClientTest implements FabricClientGameTest {
 				player.gameMode.useItem(player, player.level(), bucket, InteractionHand.MAIN_HAND);
 				player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
 				check(player.level().getBlockState(pit).is(Blocks.WATER), "player should have poured water into the hole in loop 1");
+				// Night falls during loop 1: the next loop must start in the morning again.
+				Holder<WorldClock> clock = s.overworld().dimensionTypeRegistration().value().defaultClock().orElseThrow();
+				s.clockManager().moveToTimeMarker(clock, ClockTimeMarkers.NIGHT);
 			});
 			context.waitTicks(5);
 			context.takeScreenshot("2b-loop1-water-poured");
@@ -110,6 +113,7 @@ public class TimeLoopClientTest implements FabricClientGameTest {
 			server.runOnServer(s -> {
 				ServerLevel level = player(s).level();
 				check(level.getBlockState(pit).isAir(), "world reset should remove the water poured in loop 1");
+				check(ticksSinceMorning(s) < 200, "loop 2 should start in the morning, but it is " + ticksSinceMorning(s) + " ticks after it");
 				check(level.getBlockState(target).is(Blocks.DIRT), "world reset should put the broken block back");
 				check(countClones(level) == 1, "one clone expected in loop 2, found " + countClones(level));
 				check(player(s).getInventory().isEmpty(), "player should start loop 2 with an empty inventory");
@@ -124,6 +128,9 @@ public class TimeLoopClientTest implements FabricClientGameTest {
 			context.getInput().holdKeyFor(options -> options.keyLeft, 6);
 			context.getInput().lookAt(target);
 			context.waitTicks(20);
+			server.runOnServer(s -> {
+				check(ticksSinceMorning(s) < 60, "the day should start together with the stopwatch, but it is " + ticksSinceMorning(s) + " ticks after the morning");
+			});
 			context.takeScreenshot("4-loop2-clone-mining");
 			context.waitTicks(40);
 			server.runOnServer(s -> {
@@ -281,6 +288,12 @@ public class TimeLoopClientTest implements FabricClientGameTest {
 		context.clickScreenButton("deathScreen.respawn");
 		context.waitFor(client -> client.gui.screen() == null && client.player != null && client.player.isAlive());
 		context.waitTicks(20);
+	}
+
+	/** How far the day-night cycle is past the start of the day, in ticks of a 24000 tick day. */
+	private static long ticksSinceMorning(final net.minecraft.server.MinecraftServer server) {
+		Holder<WorldClock> clock = server.overworld().dimensionTypeRegistration().value().defaultClock().orElseThrow();
+		return Math.floorMod(server.clockManager().getInstance(clock).totalTicks() - 1000L, 24000L);
 	}
 
 	private static ServerPlayer player(final net.minecraft.server.MinecraftServer server) {

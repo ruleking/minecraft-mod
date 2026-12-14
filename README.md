@@ -6,7 +6,7 @@ Time loop mod for Minecraft Java 26.3 (Fabric). Every 10 minutes you die and the
 
 - A stopwatch above the hotbar counts up from 00:00 once you start moving.
 - At 10:00 you die. Dying earlier ends the loop the same way.
-- At the death the world goes back to how it was when the loop started: changed blocks are put back, loose items and experience orbs are removed, and you respawn with an empty inventory.
+- At the death the world goes back to how it was when the loop started: changed blocks are put back, loose items and experience orbs are removed, the day-night cycle goes back to the morning, and you respawn with an empty inventory. Every loop runs from the same time of day.
 - After the respawn one clone per earlier loop stands ready. When you start moving, each clone replays its loop: walking, looking, held item, breaking blocks, hitting mobs, throwing items, and using items on blocks (placing blocks, doors, levers, buttons, tilling soil), and pouring out or scooping up water and lava with a bucket.
 - Clones never pick anything up. A block broken by a clone drops nothing. What a clone throws lies on the ground for you. A clone places and throws copies of the items you held at that moment.
 - You can place blocks where a clone stands.
@@ -19,7 +19,7 @@ To go back to the very beginning, type in chat:
 1. `/timeloop reset` — the game asks whether you are sure.
 2. `/timeloop reset confirm` — within 30 seconds.
 
-This removes all your clones for good (also the saved ones), resets the world, empties your inventory, and sets the day-night cycle back to the morning. You are at loop 1 again, with no clones.
+This removes all your clones for good (also the saved ones), resets the world, empties your inventory and sets the day-night cycle back to the morning. You are at loop 1 again, with no clones.
 
 ## Other commands
 

@@ -228,12 +228,6 @@ public final class LoopManager {
 		int clones = loop.past.size();
 		loop.past.clear();
 		RecordingStore.clear(server, player.getUUID());
-		// Back to the start of a day, so loop 1 begins in the morning again.
-		server.overworld()
-			.dimensionTypeRegistration()
-			.value()
-			.defaultClock()
-			.ifPresent(clock -> server.clockManager().moveToTimeMarker(clock, ClockTimeMarkers.DAY));
 		// Same as a new loop, but with no recordings left: no clones, world put back, empty inventory.
 		this.startNextLoop(player, loop);
 		player.sendSystemMessage(Component.literal("Time loop reset: " + clones + " clones removed. Move to start loop 1.").withStyle(ChatFormatting.GOLD));
@@ -306,9 +300,22 @@ public final class LoopManager {
 		loop.clones.forEach(Clone::remove);
 		loop.clones.clear();
 		this.tracker.restore(server);
+		resetDayTime(server);
 		player.getInventory().clearContent();
 		this.spawnClones(server, player, loop);
 		this.startWaiting(player, loop);
+	}
+
+	/**
+	 * Moves the day-night cycle to the start of the day. Every loop runs from the same time of day,
+	 * so the clones repeat their loop in the light they had the first time.
+	 */
+	private static void resetDayTime(final MinecraftServer server) {
+		server.overworld()
+			.dimensionTypeRegistration()
+			.value()
+			.defaultClock()
+			.ifPresent(clock -> server.clockManager().moveToTimeMarker(clock, ClockTimeMarkers.DAY));
 	}
 
 	private void spawnClones(final MinecraftServer server, final ServerPlayer player, final PlayerLoop loop) {
@@ -362,6 +369,8 @@ public final class LoopManager {
 				double dx = pos.x - loop.waitPos.x;
 				double dz = pos.z - loop.waitPos.z;
 				if (dx * dx + dz * dz > START_MOVE_DISTANCE_SQR) {
+					// Time went on while the player stood still: the stopwatch and the day start together.
+					resetDayTime(server);
 					loop.state = State.RUNNING;
 				} else if (server.getTickCount() % TICKS_PER_SECOND == 0) {
 					this.showStopwatch(player, 0);

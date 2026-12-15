@@ -124,7 +124,7 @@ public final class Clone {
 			return null;
 		}
 
-		mannequin.setComponent(DataComponents.PROFILE, ResolvableProfile.createResolved(this.profile));
+		mannequin.setComponent(DataComponents.PROFILE, skinProfile(this.profile));
 		((MannequinAccessor)mannequin).looplegion$setImmovable(true);
 		((MannequinAccessor)mannequin).looplegion$setHideDescription(true);
 		mannequin.setNoGravity(true);
@@ -139,6 +139,15 @@ public final class Clone {
 		this.shownMainHand = null;
 		this.shownOffHand = null;
 		return mannequin;
+	}
+
+	/**
+	 * The profile that gives a clone the player's skin. The skin travels in the profile's textures.
+	 * When the game could not fetch them at startup the profile has none, and the client then looks
+	 * the skin up itself by the player's id instead of showing the default skin.
+	 */
+	private static ResolvableProfile skinProfile(final GameProfile profile) {
+		return profile.properties().containsKey("textures") ? ResolvableProfile.createResolved(profile) : ResolvableProfile.createUnresolved(profile.id());
 	}
 
 	/** Keeps clones and players from pushing each other, for example at the shared respawn spot. */

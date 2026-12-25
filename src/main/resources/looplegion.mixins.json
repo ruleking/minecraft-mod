@@ -3,9 +3,11 @@
 	"package": "io.github.ruleking.looplegion.mixin",
 	"compatibilityLevel": "JAVA_25",
 	"mixins": [
+		"BlockItemMixin",
 		"LevelChunkMixin",
 		"LivingEntityMixin",
 		"MannequinAccessor",
+		"PersistentEntitySectionManagerMixin",
 		"ServerPlayerMixin"
 	],
 	"injectors": {

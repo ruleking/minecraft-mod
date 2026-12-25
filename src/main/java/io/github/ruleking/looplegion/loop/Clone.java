@@ -37,7 +37,9 @@ public final class Clone {
 	private static final String TEAM = "looplegion_clones";
 
 	/** How far from the recorded spot a clone still finds the mob it hit before. */
-	private static final double HIT_SEARCH_RADIUS = 3.0;
+	private static final double HIT_SEARCH_RADIUS = 6.0;
+
+	private static boolean acting;
 
 	private final Recording recording;
 	private final GameProfile profile;
@@ -61,8 +63,8 @@ public final class Clone {
 	}
 
 	private void apply(final MinecraftServer server, final int tick, final boolean act) {
-		if (tick >= this.recording.length()) {
-			// The recording ended here (the player died), so the clone is gone too.
+		if (tick < this.recording.startTick() || tick >= this.recording.endTick()) {
+			// Before the player joined the loop, or after the recording ended (the player died).
 			this.remove();
 			return;
 		}
@@ -175,6 +177,11 @@ public final class Clone {
 		return team != null && TEAM.equals(team.getName());
 	}
 
+	/** Whether a clone is using an item on a block right now. A clone places its block even where someone stands. */
+	public static boolean isActing() {
+		return acting;
+	}
+
 	public void remove() {
 		if (this.entity != null) {
 			LoopManager.INSTANCE.unregisterCloneEntity(this.entity);
@@ -185,7 +192,8 @@ public final class Clone {
 
 	private void breakBlock(final ServerLevel level, final Mannequin mannequin, final Recording.Break action) {
 		BlockState state = level.getBlockState(action.pos());
-		if (state.isAir() || !state.is(action.block()) || state.getDestroySpeed(level, action.pos()) < 0.0F) {
+		// Whatever stands there now is broken: grass may have grown over the dirt of the first time.
+		if (state.isAir() || state.getDestroySpeed(level, action.pos()) < 0.0F) {
 			return;
 		}
 
@@ -214,7 +222,7 @@ public final class Clone {
 
 	private void use(final ServerLevel level, final Mannequin mannequin, final Recording.Use action) {
 		BlockState state = level.getBlockState(action.pos());
-		if (!state.is(action.block()) || state.getBlock() instanceof BedBlock) {
+		if (state.getBlock() instanceof BedBlock) {
 			return;
 		}
 
@@ -222,10 +230,12 @@ public final class Clone {
 		FakePlayer actor = this.actor(level, mannequin);
 		actor.setShiftKeyDown(action.sneaking());
 		actor.setItemInHand(action.hand(), action.stack().copy());
+		acting = true;
 		try {
 			BlockHitResult hitResult = new BlockHitResult(action.location(), action.side(), action.pos(), false);
 			actor.gameMode.useItemOn(actor, level, actor.getItemInHand(action.hand()), action.hand(), hitResult);
 		} finally {
+			acting = false;
 			actor.getInventory().clearContent();
 			actor.setShiftKeyDown(false);
 		}

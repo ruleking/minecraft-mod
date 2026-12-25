@@ -9,7 +9,6 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
@@ -61,7 +60,7 @@ public final class WorldTracker {
 		this.changes.clear();
 	}
 
-	/** Puts every changed block back and removes loose items and experience orbs. */
+	/** Puts every changed block back and removes loose items. Experience orbs stay for the next loop. */
 	public void restore(final MinecraftServer server) {
 		this.restoring = true;
 		try {
@@ -91,9 +90,7 @@ public final class WorldTracker {
 
 		for (ServerLevel level : server.getAllLevels()) {
 			List<? extends Entity> items = level.getEntities(EntityTypeTest.forClass(ItemEntity.class), entity -> true);
-			List<? extends Entity> orbs = level.getEntities(EntityTypeTest.forClass(ExperienceOrb.class), entity -> true);
 			items.forEach(Entity::discard);
-			orbs.forEach(Entity::discard);
 		}
 	}
 }

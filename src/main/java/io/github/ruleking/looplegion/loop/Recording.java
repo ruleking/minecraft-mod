@@ -14,7 +14,10 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
 
-/** Everything one player did during one loop, one frame per server tick. */
+/**
+ * Everything one player did during one loop, one frame per server tick. A player who joins while
+ * a loop is under way starts later than tick 0.
+ */
 public final class Recording {
 	/** Something the player did to the world, replayed by the clone at the same tick. */
 	public sealed interface Action {
@@ -60,17 +63,33 @@ public final class Recording {
 	}
 
 	private final List<Frame> frames = new ArrayList<>();
+	private final int startTick;
+
+	public Recording() {
+		this(0);
+	}
+
+	public Recording(final int startTick) {
+		this.startTick = startTick;
+	}
 
 	public void add(final Frame frame) {
 		this.frames.add(frame);
 	}
 
-	public int length() {
-		return this.frames.size();
+	/** The loop tick of the first frame. */
+	public int startTick() {
+		return this.startTick;
 	}
 
+	/** The loop tick after the last frame. */
+	public int endTick() {
+		return this.startTick + this.frames.size();
+	}
+
+	/** The frame of the given loop tick, which lies from the start tick up to the end tick. */
 	public Frame frame(final int tick) {
-		return this.frames.get(tick);
+		return this.frames.get(tick - this.startTick);
 	}
 
 	public boolean isEmpty() {

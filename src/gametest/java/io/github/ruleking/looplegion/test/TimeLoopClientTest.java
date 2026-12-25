@@ -17,6 +17,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.ExperienceOrb;
+import net.minecraft.world.entity.animal.pig.Pig;
 import net.minecraft.world.entity.decoration.Mannequin;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.core.Direction;
@@ -36,7 +38,8 @@ import net.minecraft.world.phys.Vec3;
  * the stopwatch kills them, and the clones of the next loops must repeat that in a reset world.
  */
 public class TimeLoopClientTest implements FabricClientGameTest {
-	private static final int LOOP_SECONDS = 16;
+	private static final int LOOP_SECONDS = 20;
+	private static final String PIG_TAG = "looplegion_test_pig";
 
 	@Override
 	public void runTest(final ClientGameTestContext context) {
@@ -54,13 +57,17 @@ public class TimeLoopClientTest implements FabricClientGameTest {
 			BlockPos placed = start.offset(2, 0, 3);
 			// A hole of one block, so poured water stays where it is.
 			BlockPos pit = start.offset(-4, -1, 1);
+			// A pig that stands still, for the player to kill in loop 1 and the clone in loop 2.
+			BlockPos pigPos = start.offset(4, 0, -3);
+			server.runCommand("summon minecraft:pig " + (pigPos.getX() + 0.5) + " " + pigPos.getY() + " " + (pigPos.getZ() + 0.5) + " {NoAI:1b,Tags:[\"" + PIG_TAG + "\"]}");
 			server.runOnServer(s -> {
 				ServerLevel level = player(s).level();
+				check(countPigs(level) == 1, "the test pig should be there, found " + countPigs(level));
 				level.setBlockAndUpdate(pit, Blocks.AIR.defaultBlockState());
 				level.setBlockAndUpdate(target, Blocks.DIRT.defaultBlockState());
 				level.setBlockAndUpdate(target.below(), Blocks.DIRT.defaultBlockState());
-				// The test blocks are part of the world the loop goes back to.
-				LoopManager.INSTANCE.tracker().forget();
+				// The test blocks and the pig are part of the world the loop goes back to.
+				LoopManager.INSTANCE.rebaseWorld(s);
 			});
 			context.waitTicks(20);
 			context.takeScreenshot("1-before-first-move");
@@ -84,15 +91,18 @@ public class TimeLoopClientTest implements FabricClientGameTest {
 				player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
 				player.drop(new ItemStack(Items.DIAMOND), true, Prediction.SERVER_ONLY);
 				check(player.level().getBlockState(placed).is(Blocks.COBBLESTONE), "player should have placed the block in loop 1");
+				Pig pig = pigs(player.level()).getFirst();
+				pig.hurtServer(player.level(), player.level().damageSources().playerAttack(player), 100.0F);
 			});
 			context.waitTicks(20);
 			context.takeScreenshot("2-loop1-block-broken");
 			server.runOnServer(s -> {
 				check(player(s).level().getBlockState(target).isAir(), "player should have broken the block in loop 1");
+				check(countPigs(player(s).level()) == 0, "player should have killed the pig in loop 1");
 			});
 
 			// Late in the loop: step to the edge of the hole and pour a bucket of water into it.
-			context.waitTicks(100);
+			context.waitTicks(140);
 			server.runOnServer(s -> {
 				ServerPlayer player = player(s);
 				player.teleportTo(pit.getX() + 0.5, pit.getY() + 1.0, pit.getZ() + 1.2);
@@ -114,6 +124,12 @@ public class TimeLoopClientTest implements FabricClientGameTest {
 				ServerLevel level = player(s).level();
 				check(level.getBlockState(pit).isAir(), "world reset should remove the water poured in loop 1");
 				check(ticksSinceMorning(s) < 200, "loop 2 should start in the morning, but it is " + ticksSinceMorning(s) + " ticks after it");
+				check(countPigs(level) == 1, "the pig killed in loop 1 should be back in loop 2, found " + countPigs(level));
+				int experience = player(s).totalExperience + level.getEntities(EntityTypeTest.forClass(ExperienceOrb.class), orb -> true).stream().mapToInt(ExperienceOrb::getValue).sum();
+				check(experience > 0, "the experience of loop 1 should still be there in loop 2");
+				// The stopwatch runs from the respawn on: the clone is on its way though the player has not moved.
+				double walked = clones(level).getFirst().position().distanceTo(Vec3.atBottomCenterOf(start));
+				check(walked > 0.5, "the loop should run right after the respawn, but the clone moved only " + walked);
 				check(level.getBlockState(target).is(Blocks.DIRT), "world reset should put the broken block back");
 				check(countClones(level) == 1, "one clone expected in loop 2, found " + countClones(level));
 				check(player(s).getInventory().isEmpty(), "player should start loop 2 with an empty inventory");
@@ -128,14 +144,12 @@ public class TimeLoopClientTest implements FabricClientGameTest {
 			context.getInput().holdKeyFor(options -> options.keyLeft, 6);
 			context.getInput().lookAt(target);
 			context.waitTicks(20);
-			server.runOnServer(s -> {
-				check(ticksSinceMorning(s) < 60, "the day should start together with the stopwatch, but it is " + ticksSinceMorning(s) + " ticks after the morning");
-			});
 			context.takeScreenshot("4-loop2-clone-mining");
 			context.waitTicks(40);
 			server.runOnServer(s -> {
 				ServerLevel level = player(s).level();
 				check(level.getBlockState(target).isAir(), "clone should have broken the block in loop 2");
+				check(countPigs(level) == 0, "clone should have killed the pig in loop 2");
 				check(countItems(level, Items.DIRT) == 0, "a block broken by a clone must not drop an item, found " + describeItems(level));
 				check(level.getBlockState(placed).is(Blocks.COBBLESTONE), "clone should have placed the block in loop 2");
 				check(countItems(level, Items.DIAMOND) == 1, "clone should have thrown the item in loop 2, found " + describeItems(level));
@@ -225,6 +239,7 @@ public class TimeLoopClientTest implements FabricClientGameTest {
 				ServerLevel level = player(s).level();
 				check(level.getBlockState(target).is(Blocks.DIRT), "world reset should put the block back again");
 				check(countClones(level) == 2, "two clones expected in loop 3, found " + countClones(level));
+				check(countPigs(level) == 1, "the pig killed by the clone should be back in loop 3, found " + countPigs(level));
 			});
 			context.waitTicks(40);
 			Vec3 respawnPos = server.computeOnServer(s -> player(s).position());
@@ -302,6 +317,14 @@ public class TimeLoopClientTest implements FabricClientGameTest {
 
 	private static List<? extends Mannequin> clones(final ServerLevel level) {
 		return level.getEntities(EntityTypeTest.forClass(Mannequin.class), entity -> entity.getType() == EntityTypes.MANNEQUIN && entity.entityTags().contains(Clone.TAG));
+	}
+
+	private static List<? extends Pig> pigs(final ServerLevel level) {
+		return level.getEntities(EntityTypeTest.forClass(Pig.class), pig -> pig.isAlive() && pig.entityTags().contains(PIG_TAG));
+	}
+
+	private static int countPigs(final ServerLevel level) {
+		return pigs(level).size();
 	}
 
 	private static int countClones(final ServerLevel level) {

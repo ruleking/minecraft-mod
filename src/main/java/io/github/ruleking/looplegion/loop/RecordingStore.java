@@ -47,7 +47,7 @@ public final class RecordingStore {
 	private static final Logger LOGGER = LoggerFactory.getLogger("looplegion");
 	private static final String FOLDER = "looplegion";
 	private static final String EXTENSION = ".loop";
-	private static final int FORMAT = 1;
+	private static final int FORMAT = 2;
 
 	private static final int BREAK = 0;
 	private static final int HIT = 1;
@@ -101,6 +101,30 @@ public final class RecordingStore {
 		}
 	}
 
+	/** Deletes the saved loops of all players, also of those who are not in the world now. */
+	public static void clearAll(final MinecraftServer server) {
+		Path root = server.getWorldPath(LevelResource.ROOT).resolve(FOLDER);
+		if (!Files.isDirectory(root)) {
+			return;
+		}
+
+		List<Path> folders;
+		try (Stream<Path> listed = Files.list(root)) {
+			folders = listed.filter(Files::isDirectory).toList();
+		} catch (IOException e) {
+			LOGGER.error("Could not list saved loops in {}", root, e);
+			return;
+		}
+
+		for (Path folder : folders) {
+			try {
+				clear(server, UUID.fromString(folder.getFileName().toString()));
+			} catch (IllegalArgumentException e) {
+				// Not a player folder of ours.
+			}
+		}
+	}
+
 	/** Deletes all saved loops of the player. */
 	public static void clear(final MinecraftServer server, final UUID player) {
 		Path folder = folder(server, player);
@@ -121,7 +145,7 @@ public final class RecordingStore {
 		// Frames share one stack object while the hand does not change, so stacks are written once.
 		Map<ItemStack, Integer> stackIds = new IdentityHashMap<>();
 		List<ItemStack> stacks = new ArrayList<>();
-		for (int tick = 0; tick < recording.length(); tick++) {
+		for (int tick = recording.startTick(); tick < recording.endTick(); tick++) {
 			Recording.Frame frame = recording.frame(tick);
 			collect(stackIds, stacks, frame.mainHand());
 			collect(stackIds, stacks, frame.offHand());
@@ -141,14 +165,15 @@ public final class RecordingStore {
 		DynamicOps<Tag> ops = server.registryAccess().createSerializationContext(NbtOps.INSTANCE);
 		try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(new GZIPOutputStream(Files.newOutputStream(file))))) {
 			out.writeInt(FORMAT);
+			out.writeInt(recording.startTick());
 			out.writeInt(stacks.size());
 			for (ItemStack stack : stacks) {
 				NbtIo.writeAnyTag(ItemStack.OPTIONAL_CODEC.encodeStart(ops, stack).getOrThrow(), out);
 			}
 
-			out.writeInt(recording.length());
+			out.writeInt(recording.endTick() - recording.startTick());
 			ResourceKey<Level> dimension = null;
-			for (int tick = 0; tick < recording.length(); tick++) {
+			for (int tick = recording.startTick(); tick < recording.endTick(); tick++) {
 				Recording.Frame frame = recording.frame(tick);
 				boolean newDimension = frame.dimension() != dimension;
 				out.writeBoolean(newDimension);
@@ -224,9 +249,12 @@ public final class RecordingStore {
 		DynamicOps<Tag> ops = server.registryAccess().createSerializationContext(NbtOps.INSTANCE);
 		try (DataInputStream in = new DataInputStream(new BufferedInputStream(new GZIPInputStream(Files.newInputStream(file))))) {
 			int format = in.readInt();
-			if (format != FORMAT) {
+			if (format != 1 && format != FORMAT) {
 				throw new IOException("Unknown format " + format);
 			}
+
+			// Format 1 had no start tick: every loop began at tick 0.
+			int startTick = format >= 2 ? in.readInt() : 0;
 
 			int stackCount = in.readInt();
 			List<ItemStack> stacks = new ArrayList<>(stackCount);
@@ -234,7 +262,7 @@ public final class RecordingStore {
 				stacks.add(ItemStack.OPTIONAL_CODEC.parse(ops, NbtIo.readAnyTag(in, NbtAccounter.unlimitedHeap())).getOrThrow());
 			}
 
-			Recording recording = new Recording();
+			Recording recording = new Recording(startTick);
 			int frames = in.readInt();
 			ResourceKey<Level> dimension = Level.OVERWORLD;
 			for (int tick = 0; tick < frames; tick++) {
